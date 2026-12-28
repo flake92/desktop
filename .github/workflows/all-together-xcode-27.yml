@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 # Temporary: builds the client with all four changes and tries them out on real machines.
-name: all-together
+name: all-together-xcode-27
 on:
   push:
     branches: ['probe/all-together']
@@ -10,7 +10,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: all-together
+  group: all-together-xcode-27
   cancel-in-progress: true
 jobs:
   build:
@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-26, xcode-27]
+        os: [xcode-27]
     defaults:
       run:
         shell: bash
