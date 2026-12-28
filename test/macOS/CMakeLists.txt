@@ -15,6 +15,7 @@ nextcloud_add_test(CocoaInitializerMacOS)
 nextcloud_add_test(MacQuitRequest)
 nextcloud_add_test(MacApplicationQuit)
 nextcloud_add_test(FinderSyncServiceBranding)
+nextcloud_add_test(MacDockIcon)
 nextcloud_add_test(LocalNetworkPermissionMacOS)
 target_sources(LocalNetworkPermissionMacOSTest PRIVATE localnetworkpermissiontestconnection.mm)
 
@@ -72,6 +73,7 @@ set_source_files_properties(
     testmacquitrequest.cpp
     testmacapplicationquit.cpp
     testfindersyncservicebranding.cpp
+    testmacdockicon.cpp
     testlocalnetworkpermissionmacos.cpp
     testsparkleupdatermacos.cpp
     testxpcservicelifecycle.cpp
