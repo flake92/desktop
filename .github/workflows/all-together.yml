@@ -105,7 +105,7 @@ jobs:
           cmake --build build --parallel "$(sysctl -n hw.ncpu)" -- -k 0 > "$RUNNER_TEMP/build.log" 2>&1 || { grep -nE -A12 'error:|FAILED|Segmentation|ERROR' "$RUNNER_TEMP/build.log" | head -150; exit 1; }
           tail -5 "$RUNNER_TEMP/build.log"
       - name: Load the icons of the dialogs
-        run: bash probe-client/icons.sh
+        run: bash probe-client/icons.sh "$(find "$PWD/build" -name 'Nextcloud*.app' -maxdepth 4 -type d | head -1)"
       - name: Tests of the changes
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |

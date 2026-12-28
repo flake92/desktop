@@ -2,7 +2,7 @@
 // terminate <pid>:  asks a process to quit the way the Dock and logging out do (quit Apple event).
 // statusitem <pid>: prints the centre of the menu bar item of a process.
 // click <x> <y>:    clicks a point on the screen.
-// icons 1:          loads the icons that message boxes show.
+// icons <app>:      loads the icons that message boxes show and the one of an application.
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 
@@ -42,6 +42,8 @@ int main(int argc, char **argv)
                 NSImage *image = [NSWorkspace.sharedWorkspace iconForFileType:NSFileTypeForHFSTypeCode(types[i])];
                 printf("icon %d: %lu bytes\n", i, (unsigned long)image.TIFFRepresentation.length);
             }
+            NSImage *const icon = [NSWorkspace.sharedWorkspace iconForFile:@(argv[2])];
+            printf("icon of the application: %lu bytes\n", (unsigned long)icon.TIFFRepresentation.length);
             return 0;
         }
         const pid_t pid = atoi(argv[2]);

@@ -27,6 +27,7 @@ start() { # <name> <change> <port of the account>
 }
 background() { open -a Finder "$HOME"; sleep 1.5; }
 state() { echo "    $1: $("$helper" app "$pid")"; }
+settle() { local end=$((SECONDS + 40)); until "$helper" statusitem "$pid" > /dev/null 2>&1; do [ $SECONDS -lt $end ] || { echo "    the client does not answer"; return; }; sleep 0.5; done; sleep 2; }
 alive() { kill -0 "$pid" 2>/dev/null; }
 stop() { alive && kill -9 "$pid"; sleep 1; }
 gone() { for _ in $(seq "$1"); do alive || return 0; sleep 0.5; done; return 1; }
@@ -56,8 +57,8 @@ quit() { # <name> <change> <port> <background|active>
 window_from_popup() { # <row or account> <number of windows afterwards>
   open_popup || return
   for click in 1 2 3; do
-    "$helper" click $([ "$1" = account ] && account || row "$1") > /dev/null; sleep 3
-    [ "$("$helper" windows "$pid" | grep -c 'layer=0 ')" -ge "$2" ] && return
+    "$helper" click $([ "$1" = account ] && account || row "$1") > /dev/null; local end=$((SECONDS + 8))
+    while [ $SECONDS -lt $end ]; do sleep 0.5; [ "$("$helper" windows "$pid" | grep -c 'layer=0 ')" -ge "$2" ] && { echo "    the window opened with click $click"; settle; return; }; done
   done
   echo "    the window did not open"
 }
@@ -75,7 +76,7 @@ fi
 
 two_windows() { # <name> <change>
   start "$1" "$2" $offline; background; state "no window"
-  window_from_popup 47 1; sleep 2; state "settings open"; "$helper" buttons "$pid" 2>/dev/null | sed 's/^/    /'; screencapture -x "$out/$1-settings.png"
+  window_from_popup 47 1; state "settings open"; "$helper" buttons "$pid" 2>/dev/null | sed 's/^/    /'; screencapture -x "$out/$1-settings.png"
   window_from_popup account 2; state "settings and activities open"; "$helper" buttons "$pid" 2>/dev/null | sed 's/^/    /'; screencapture -x "$out/$1-both.png"
   local place; place=$("$helper" button "$pid" Settings AXCloseButton 2>/dev/null); "$helper" click ${place:-0 0} > /dev/null; sleep 2
   echo "RESULT [$1] one of two windows closed: $("$helper" app "$pid")"; "$helper" windows "$pid" | sed 's/^/    /'; screencapture -x "$out/$1-one-closed.png"
@@ -104,7 +105,7 @@ open -na "$app" --args --logfile "$out/question.log" --logdebug --logflush --con
 pid=$(pgrep -f "$app/Contents/MacOS/$exe" | head -1); echo; echo "=== question at start-up, pid ${pid:-none}"
 "$helper" windows "$pid" | sed 's/^/    /'; echo "RESULT [question] $("$helper" app "$pid")"; "$helper" buttons "$pid" 2>/dev/null | sed 's/^/    /'; screencapture -x "$out/question.png"; stop
 
-start certificate - $certificate; state "certificate dialog open"; "$helper" buttons "$pid" 2>/dev/null | sed 's/^/    /'; screencapture -x "$out/certificate.png"
+start certificate - $certificate; settle; state "certificate dialog open"; "$helper" buttons "$pid" 2>/dev/null | sed 's/^/    /'; screencapture -x "$out/certificate.png"
 background; echo "RESULT [certificate] in the background: $("$helper" app "$pid")"; echo "    windows from front to back:"; "$helper" order 0 | sed 's/^/      /'; screencapture -x "$out/certificate-background.png"
 if place=$("$helper" dockitem "$(pgrep -x Dock)" Nextcloud 2>/dev/null); then
   "$helper" click $place > /dev/null; sleep 2; echo "RESULT [certificate] after a click on the Dock icon: $("$helper" app "$pid")"; "$helper" order 0 | sed 's/^/      /'; screencapture -x "$out/certificate-dock-clicked.png"
