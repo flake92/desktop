@@ -59,6 +59,8 @@ NSMenuItem *quitMenuItem()
     return nil;
 }
 
+std::atomic<int> terminateCalls{0};
+
 class ProbeApplication : public QApplication
 {
 public:
@@ -120,6 +122,21 @@ void openDialog(QWidget *parentWindow)
         auto *box = new QMessageBox(QMessageBox::Question, "Question", "Are you sure?", QMessageBox::Ok | QMessageBox::Cancel, parentWindow);
         QObject::connect(box, &QDialog::finished, [] { dialogFinished = true; });
         box->open();
+    } else if (dialogKind == "openpanel" || dialogKind == "openpanel-sheet") {
+        NSOpenPanel *const panel = [NSOpenPanel openPanel];
+        panel.canChooseDirectories = YES;
+        const auto finished = ^(NSModalResponse) { dialogFinished = true; };
+        if (dialogKind == "openpanel-sheet") {
+            parentWindow->show();
+            [panel beginSheetModalForWindow:reinterpret_cast<NSView *>(parentWindow->winId()).window completionHandler:finished];
+        } else {
+            [panel beginWithCompletionHandler:finished];
+        }
+    } else if (dialogKind == "nsalert") { // like an alert of the Sparkle updater, unknown to Qt
+        NSAlert *const alert = [NSAlert new];
+        alert.messageText = @"An alert Qt does not know about";
+        [alert runModal];
+        dialogFinished = true;
     } else {
         std::fprintf(stderr, "unknown dialog\n");
         _exit(64);
@@ -128,12 +145,27 @@ void openDialog(QWidget *parentWindow)
 
 } // namespace
 
+@interface ProbeNSApplication : NSApplication
+@end
+
+@implementation ProbeNSApplication
+- (void)terminate:(id)sender
+{
+    ++terminateCalls;
+    if (fix.contains("subclass")) {
+        for (NSWindow *window in self.windows) {
+            window.preventsApplicationTerminationWhenModal = NO;
+        }
+    }
+    [super terminate:sender];
+}
+@end
+
 @interface ProbePopup : NSPanel
 @end
 
 @implementation ProbePopup
 - (BOOL)canBecomeKeyWindow { return YES; }
-- (BOOL)worksWhenModal { return fix.contains("popup") ? YES : NO; }
 - (void)quitClicked:(id)sender
 {
     popupClicked = true;
@@ -151,6 +183,7 @@ void clickQuitInPopup()
                                             backing:NSBackingStoreBuffered
                                               defer:NO];
     popup.level = NSPopUpMenuWindowLevel;
+    popup.worksWhenModal = fix.contains("popup") ? YES : NO;
     popup.releasedWhenClosed = NO;
     popup.hidesOnDeactivate = NO;
     NSButton *button = [NSButton buttonWithTitle:@"Quit" target:popup action:@selector(quitClicked:)];
@@ -244,6 +277,7 @@ int main(int argc, char **argv)
     fix = argv[3];
 
     @autoreleasepool {
+        [ProbeNSApplication sharedApplication];
         NSApplicationLoad();
         if (fix.contains("getter")) {
             const auto method = class_getInstanceMethod(NSWindow.class, @selector(preventsApplicationTerminationWhenModal));
@@ -266,9 +300,9 @@ int main(int argc, char **argv)
             requestQuit();
             std::this_thread::sleep_for(std::chrono::milliseconds(5000));
             if (!loopReturned) {
-                std::printf("RESULT %-22s %-9s %-22s BLOCKED  quitEvent=%d aboutToQuit=%d dialogClosed=%d popupClicked=%d uiTicksSinceRequest=%d | %s\n",
+                std::printf("RESULT %-22s %-9s %-22s BLOCKED  quitEvent=%d aboutToQuit=%d dialogClosed=%d popupClicked=%d terminateCalls=%d uiTicksSinceRequest=%d | %s\n",
                             qPrintable(dialogKind), qPrintable(trigger), qPrintable(fix), quitEventSeen.load(), aboutToQuitSeen.load(),
-                            dialogFinished.load(), popupClicked.load(), uiTicks - ticksAtRequest, stateAtRequest.UTF8String);
+                            dialogFinished.load(), popupClicked.load(), terminateCalls.load(), uiTicks - ticksAtRequest, stateAtRequest.UTF8String);
                 std::fflush(stdout);
                 _exit(3);
             }
@@ -277,9 +311,9 @@ int main(int argc, char **argv)
         QTimer::singleShot(500, &app, [&window] { openDialog(&window); });
         app.exec();
         loopReturned = true;
-        std::printf("RESULT %-22s %-9s %-22s QUIT %4lldms quitEvent=%d aboutToQuit=%d dialogClosed=%d popupClicked=%d | %s\n",
+        std::printf("RESULT %-22s %-9s %-22s QUIT %4lldms quitEvent=%d aboutToQuit=%d dialogClosed=%d popupClicked=%d terminateCalls=%d | %s\n",
                     qPrintable(dialogKind), qPrintable(trigger), qPrintable(fix), nowMs() - requestedAt, quitEventSeen.load(), aboutToQuitSeen.load(),
-                    dialogFinished.load(), popupClicked.load(), stateAtRequest.UTF8String);
+                    dialogFinished.load(), popupClicked.load(), terminateCalls.load(), stateAtRequest.UTF8String);
         std::fflush(stdout);
         _exit(0);
     }

@@ -1,7 +1,7 @@
 name: quit-probe
 on:
   push:
-    branches: ['probe/**']
+    branches: ['probe/quit-variants']
 permissions:
   contents: read
 jobs:
@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26, xcode-27]
+        os: [macos-26, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
