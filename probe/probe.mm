@@ -3,6 +3,11 @@
 // loads NSApplication before Qt and handles QEvent::Quit in QGuiApplication::event().
 //
 // usage: quitprobe <dialog> <trigger> <fix>
+//   fix: "none", or a combination of
+//     observer: allow quitting for every window, each time the main run loop starts or is about to wait
+//     getter:   the same by replacing the getter of NSWindow
+//     popup:    the popup works while a dialog is open
+//     force:    quit even if a window refuses to close
 #include <QtWidgets>
 
 #import <AppKit/AppKit.h>
@@ -24,6 +29,7 @@ std::atomic<bool> popupClicked{false};
 std::atomic<bool> loopReturned{false};
 std::atomic<bool> dialogOpen{false};
 std::atomic<long long> requestedAt{0};
+std::atomic<bool> reported{false};
 QString dialogKind, trigger, fix;
 NSString *stateAtRequest = @"";
 
@@ -72,6 +78,7 @@ public:
         if (event->type() == QEvent::Quit) {
             quitEventSeen = true;
             if (fix.contains("force")) {
+                setAttribute(Qt::AA_DontUseNativeDialogs);
                 const auto windows = QGuiApplication::topLevelWindows();
                 for (auto *window : windows) {
                     window->close();
@@ -92,7 +99,7 @@ void addMassDeletionButtons(QMessageBox *box)
 
 void openDialog(QWidget *parentWindow)
 {
-    if (dialogKind == "none") {
+    if (dialogKind == "none" || dialogKind.startsWith("startup-")) {
         return;
     }
     if (dialogKind == "qdialog-exec") { // like SslErrorDialog
@@ -107,6 +114,12 @@ void openDialog(QWidget *parentWindow)
     } else if (dialogKind == "msgbox-noescape-exec") {
         QMessageBox box;
         addMassDeletionButtons(&box);
+        box.exec();
+        dialogFinished = true;
+    } else if (dialogKind == "msgbox-noescape-qt-exec") { // drawn by Qt, like a question with rich text
+        QMessageBox box;
+        addMassDeletionButtons(&box);
+        box.setOption(QMessageBox::Option::DontUseNativeDialog);
         box.exec();
         dialogFinished = true;
     } else if (dialogKind == "msgbox-open") {
@@ -234,6 +247,32 @@ bool isDialogOpen()
     return false;
 }
 
+// Like the question about importing a legacy account, which the client asks before QCoreApplication::exec().
+void askAtStartup()
+{
+    QMessageBox box;
+    addMassDeletionButtons(&box);
+    if (dialogKind == "startup-qt") {
+        box.setOption(QMessageBox::Option::DontUseNativeDialog);
+    }
+    box.exec();
+    dialogFinished = true;
+    if (quitEventSeen) {
+        QTimer::singleShot(0, qApp, &QApplication::quit);
+    }
+}
+
+void report(const char *result)
+{
+    if (reported.exchange(true)) {
+        return;
+    }
+    std::printf("RESULT %-24s %-9s %-22s %-8s %5lldms quitEvent=%d aboutToQuit=%d dialogClosed=%d popupClicked=%d terminateCalls=%d dialogOpen=%d uiTicksSinceRequest=%d | %s\n",
+                qPrintable(dialogKind), qPrintable(trigger), qPrintable(fix), result, nowMs() - requestedAt, quitEventSeen.load(), aboutToQuitSeen.load(),
+                dialogFinished.load(), popupClicked.load(), terminateCalls.load(), dialogOpen.load(), uiTicks - ticksAtRequest, stateAtRequest.UTF8String);
+    std::fflush(stdout);
+}
+
 void requestQuit()
 {
     onMain(^{
@@ -302,6 +341,11 @@ int main(int argc, char **argv)
             const auto method = class_getInstanceMethod(NSWindow.class, @selector(preventsApplicationTerminationWhenModal));
             method_setImplementation(method, imp_implementationWithBlock(^BOOL(NSWindow *) { return NO; }));
         }
+        if (fix.contains("observer")) {
+            const auto observer = CFRunLoopObserverCreateWithHandler(
+                kCFAllocatorDefault, kCFRunLoopEntry | kCFRunLoopBeforeWaiting, true, 0, ^(CFRunLoopObserverRef, CFRunLoopActivity) { allowTerminationWhenModal(); });
+            CFRunLoopAddObserver(CFRunLoopGetMain(), observer, kCFRunLoopCommonModes);
+        }
         ProbeApplication app(argc, argv);
         app.setQuitOnLastWindowClosed(false);
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
@@ -329,21 +373,24 @@ int main(int argc, char **argv)
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
             if (!loopReturned) {
-                std::printf("RESULT %-22s %-9s %-22s BLOCKED  quitEvent=%d aboutToQuit=%d dialogClosed=%d popupClicked=%d terminateCalls=%d dialogOpen=%d uiTicksSinceRequest=%d | %s\n",
-                            qPrintable(dialogKind), qPrintable(trigger), qPrintable(fix), quitEventSeen.load(), aboutToQuitSeen.load(),
-                            dialogFinished.load(), popupClicked.load(), terminateCalls.load(), dialogOpen.load(), uiTicks - ticksAtRequest, stateAtRequest.UTF8String);
-                std::fflush(stdout);
+                report("BLOCKED");
                 _exit(3);
             }
         }).detach();
 
+        // AppKit ends the process itself when it allows quitting while no event loop of Qt is running.
+        std::atexit([] {
+            report("EXITED");
+            _exit(0);
+        });
+        if (dialogKind.startsWith("startup-")) {
+            askAtStartup();
+        }
+
         QTimer::singleShot(500, &app, [&window] { openDialog(&window); });
         app.exec();
         loopReturned = true;
-        std::printf("RESULT %-22s %-9s %-22s QUIT %4lldms quitEvent=%d aboutToQuit=%d dialogClosed=%d popupClicked=%d terminateCalls=%d | %s\n",
-                    qPrintable(dialogKind), qPrintable(trigger), qPrintable(fix), nowMs() - requestedAt, quitEventSeen.load(), aboutToQuitSeen.load(),
-                    dialogFinished.load(), popupClicked.load(), terminateCalls.load(), stateAtRequest.UTF8String);
-        std::fflush(stdout);
+        report("QUIT");
         _exit(0);
     }
 }
