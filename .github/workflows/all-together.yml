@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-26]
+        os: [macos-15-intel, macos-26, xcode-27]
     defaults:
       run:
         shell: bash
@@ -30,8 +30,8 @@ jobs:
           fetch-depth: 1
       - name: System
         run: |
-          sw_vers; uname -m; sysctl -n hw.ncpu; ls -d /Applications/Xcode*.app; cmake --version | head -1; brew list --versions openssl@3 ninja pkgconf
-          sudo xcode-select -s /Applications/Xcode_26.3.app; xcodebuild -version; xcrun --show-sdk-version
+          sw_vers; uname -m; sysctl -n hw.ncpu; ls -d /Applications/Xcode*.app; cmake --version | head -1; brew list --versions openssl@3 ninja pkgconf || true
+          xcode=/Applications/Xcode_26.3.app; [ -d "$xcode" ] || xcode=/Applications/Xcode_27.1.app; sudo xcode-select -s "$xcode"; xcodebuild -version; xcrun --show-sdk-version
           python3 -m venv "$RUNNER_TEMP/venv"; "$RUNNER_TEMP/venv/bin/pip" -q install aqtinstall ninja
           { echo "$RUNNER_TEMP/venv/bin"; } >> "$GITHUB_PATH"
           { echo "QT=$RUNNER_TEMP/qt/6.11.2/macos"; echo "OPENSSL=$(brew --prefix openssl@3)"; } >> "$GITHUB_ENV"

@@ -95,9 +95,12 @@ toggle() { # <name> <change>
   [ "${seen##* }" = open ] || { "$helper" click ${place:-0 0} > /dev/null; sleep 1.5; }
   "$helper" click 300 700 > /dev/null; sleep 1.5 # another application or the desktop
   "$helper" windows "$pid" | grep -q 'layer=101 ' && seen=open || seen=closed
-  echo "RESULT [$1] popup after a click next to it: $seen"; stop
+  echo "RESULT [$1] popup after a click next to it: $seen"
+  background; "$helper" click ${place:-0 0} > /dev/null; sleep 1.5; "$helper" key 53; sleep 1.5
+  "$helper" windows "$pid" | grep -q 'layer=101 ' && seen=open || seen=closed
+  echo "RESULT [$1] popup after the Escape key: $seen, $("$helper" app "$pid")"; stop
 }
-[ "$part" = all ] && for fix in none panel panelonly; do toggle "toggle-$fix" $fix; done
+if [ "$part" = all ]; then for fix in none panel panelonly; do toggle "toggle-$fix" $fix; done; else toggle toggle-old-popup old; toggle toggle -; fi
 
 confdir=$out/question-settings; rm -rf "$settings"; mkdir -p "$confdir"
 printf '[General]\nclientVersion=2.11.0\n[Accounts]\n0\\url=https://cloud.example.com\n0\\displayName=alice\n' > "$confdir/owncloud.cfg"

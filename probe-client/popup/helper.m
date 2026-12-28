@@ -2,6 +2,7 @@
 // terminate <pid>:  asks a process to quit the way the Dock and logging out do (quit Apple event).
 // statusitem <pid>: prints the centre of the menu bar item of a process.
 // click <x> <y>:    clicks a point on the screen.
+// key <code>:       presses a key; 53 is Escape.
 // app <pid>:        tells whether a process has a Dock icon and which application owns the menu bar.
 // order 0:          lists the windows of all applications from front to back.
 // buttons <pid>:    lists the title bar buttons of the windows of a process.
@@ -55,6 +56,15 @@ int main(int argc, char **argv)
                 CGEventPost(kCGHIDEventTap, event);
                 CFRelease(event);
                 usleep(150000);
+            }
+            return 0;
+        }
+        if (strcmp(argv[1], "key") == 0) {
+            for (int down = 1; down >= 0; --down) {
+                CGEventRef event = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)atoi(argv[2]), down);
+                CGEventPost(kCGHIDEventTap, event);
+                CFRelease(event);
+                usleep(100000);
             }
             return 0;
         }

@@ -86,6 +86,26 @@ private Q_SLOTS:
         QTest::qWait(500);
         QVERIFY(!NSRunningApplication.currentApplication.active);
     }
+
+    void testEscapeKeyClosesThePopup()
+    {
+        const auto popup = visibleViewWithText(@"Settings").window;
+        QVERIFY(popup);
+        NSString *const escape = @"\x1b";
+
+        [NSApp sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown
+                                                location:NSZeroPoint
+                                           modifierFlags:0
+                                               timestamp:NSProcessInfo.processInfo.systemUptime
+                                            windowNumber:popup.windowNumber
+                                                 context:nil
+                                              characters:escape
+                             charactersIgnoringModifiers:escape
+                                               isARepeat:NO
+                                                 keyCode:53]];
+
+        QVERIFY(!popup.visible);
+    }
 };
 
 QTEST_MAIN(TestMacTrayPopup)
