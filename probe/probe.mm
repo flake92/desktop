@@ -22,6 +22,7 @@ std::atomic<bool> aboutToQuitSeen{false};
 std::atomic<bool> dialogFinished{false};
 std::atomic<bool> popupClicked{false};
 std::atomic<bool> loopReturned{false};
+std::atomic<bool> dialogOpen{false};
 std::atomic<long long> requestedAt{0};
 QString dialogKind, trigger, fix;
 NSString *stateAtRequest = @"";
@@ -215,6 +216,24 @@ void clickQuitInPopup()
     post(NSEventTypeLeftMouseUp, 0.6);
 }
 
+bool isDialogOpen()
+{
+    if (NSApp.modalWindow) {
+        return true;
+    }
+    for (NSWindow *window in NSApp.windows) {
+        if (window.attachedSheet || ([window isKindOfClass:NSPanel.class] && window.visible)) {
+            return true;
+        }
+    }
+    for (const auto *widget : QApplication::topLevelWidgets()) {
+        if (qobject_cast<const QDialog *>(widget) && widget->isVisible()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void requestQuit()
 {
     onMain(^{
@@ -296,13 +315,23 @@ int main(int argc, char **argv)
         CFRunLoopAddTimer(CFRunLoopGetMain(), ticker, kCFRunLoopCommonModes);
 
         std::thread([] {
-            std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+            // Slow machines need long to open the dialog, so wait for it instead of a fixed time.
+            const auto startedAt = nowMs();
+            dialogOpen = dialogKind == "none";
+            while (nowMs() - startedAt < 60000 && (!dialogOpen || uiTicks < 50)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                onMain(^{ if (isDialogOpen()) dialogOpen = true; });
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1000));
             requestQuit();
-            std::this_thread::sleep_for(std::chrono::milliseconds(5000));
+            // "Blocked" means that the interface kept running for 5 seconds (100 ticks) after the request.
+            while (!loopReturned && (requestedAt == 0 || (uiTicks - ticksAtRequest < 100 && nowMs() - requestedAt < 60000))) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
             if (!loopReturned) {
-                std::printf("RESULT %-22s %-9s %-22s BLOCKED  quitEvent=%d aboutToQuit=%d dialogClosed=%d popupClicked=%d terminateCalls=%d uiTicksSinceRequest=%d | %s\n",
+                std::printf("RESULT %-22s %-9s %-22s BLOCKED  quitEvent=%d aboutToQuit=%d dialogClosed=%d popupClicked=%d terminateCalls=%d dialogOpen=%d uiTicksSinceRequest=%d | %s\n",
                             qPrintable(dialogKind), qPrintable(trigger), qPrintable(fix), quitEventSeen.load(), aboutToQuitSeen.load(),
-                            dialogFinished.load(), popupClicked.load(), terminateCalls.load(), uiTicks - ticksAtRequest, stateAtRequest.UTF8String);
+                            dialogFinished.load(), popupClicked.load(), terminateCalls.load(), dialogOpen.load(), uiTicks - ticksAtRequest, stateAtRequest.UTF8String);
                 std::fflush(stdout);
                 _exit(3);
             }
