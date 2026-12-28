@@ -1,0 +1,30 @@
+name: quit-probe
+on:
+  push:
+    branches: ['probe/**']
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, xcode-27]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: System
+        run: sw_vers; xcodebuild -version
+      - name: Install Qt
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" -q install aqtinstall
+          "$RUNNER_TEMP/venv/bin/aqt" install-qt mac desktop 6.11.2 clang_64 --archives qtbase -O "$RUNNER_TEMP/qt"
+      - name: Build
+        run: |
+          cmake -S probe -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(echo "$RUNNER_TEMP"/qt/6.11.2/*)"
+          cmake --build build
+      - name: Run
+        run: bash probe/run.sh build/quitprobe.app/Contents/MacOS/quitprobe
