@@ -128,7 +128,7 @@ void openDialog(QWidget *parentWindow)
         const auto finished = ^(NSModalResponse) { dialogFinished = true; };
         if (dialogKind == "openpanel-sheet") {
             parentWindow->show();
-            [panel beginSheetModalForWindow:reinterpret_cast<NSView *>(parentWindow->winId()).window completionHandler:finished];
+            [panel beginSheetModalForWindow:((__bridge NSView *)reinterpret_cast<void *>(parentWindow->winId())).window completionHandler:finished];
         } else {
             [panel beginWithCompletionHandler:finished];
         }
