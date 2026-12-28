@@ -11,7 +11,7 @@ namespace OCC::Mac::TrayPopupViewUtils {
 
 // Create every popup panel with this style. Without NSWindowStyleMaskNonactivatingPanel, macOS uses
 // the first click only to activate the client while another application is active.
-inline constexpr NSWindowStyleMask kPopupPanelStyleMask = NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel;
+inline const NSWindowStyleMask kPopupPanelStyleMask = getenv("PROBE_OLD_PANEL") ? NSWindowStyleMaskBorderless : NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel; // the switch is only for the experiment
 
 // Build the blurred, rounded panel chrome and return the vertical stack view the
 // caller fills with rows.

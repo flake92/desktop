@@ -212,7 +212,10 @@ bool Application::configVersionMigration()
                                  deleteKeys.isEmpty() ? tr("ignoring") : tr("deleting"),
                                  backupFilesList.join("<br>")));
         // Without an escape button, QMessageBox ignores attempts to close it.
-        box.setEscapeButton(box.addButton(tr("Quit"), QMessageBox::AcceptRole));
+        const auto quitButton = box.addButton(tr("Quit"), QMessageBox::AcceptRole);
+        if (qEnvironmentVariableIsEmpty("PROBE_OLD_QUESTION")) { // only for the experiment
+            box.setEscapeButton(quitButton);
+        }
         auto continueBtn = box.addButton(tr("Continue"), QMessageBox::DestructiveRole);
 
         box.exec();
