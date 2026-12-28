@@ -1,0 +1,204 @@
+# SPDX-FileCopyrightText: 2026 Nextcloud GmbH and Nextcloud contributors
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+# Builds the client with the official Qt instead of Craft, so that it also builds on Macs with an Intel processor.
+name: fix-build-plain
+on:
+  push:
+    branches: ['probe/fix-build-plain']
+permissions:
+  contents: read
+concurrency:
+  group: fix-build-plain
+  cancel-in-progress: true
+jobs:
+  build:
+    name: Build and test on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 10
+      - name: System
+        run: |
+          sw_vers; uname -m; sysctl -n hw.ncpu; ls -d /Applications/Xcode*.app; cmake --version | head -1; brew list --versions openssl@3 ninja pkgconf
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_[0-9]*.app | grep -viE 'beta|rc' | sort -V | tail -1)"; xcodebuild -version; xcrun --show-sdk-version
+          python3 -m venv "$RUNNER_TEMP/venv"; "$RUNNER_TEMP/venv/bin/pip" -q install aqtinstall ninja
+          { echo "$RUNNER_TEMP/venv/bin"; } >> "$GITHUB_PATH"
+          { echo "QT=$RUNNER_TEMP/qt/6.11.2/macos"; echo "OPENSSL=$(brew --prefix openssl@3)"; } >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: ${{ runner.temp }}/qt
+          key: plain-${{ matrix.os }}-1
+      - name: Install Qt
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          aqt install-qt mac desktop 6.11.2 clang_64 -m qtwebsockets qt5compat qthttpserver -O "$RUNNER_TEMP/qt" 2>&1 | tail -3
+          ls "$QT"
+      - name: Build the other libraries
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          # Everything goes into the Qt folder, because macdeployqt looks for libraries there.
+          build() { # <repository> <tag> [option...]
+            local source="$RUNNER_TEMP/src/$1"
+            git clone -q --depth 1 -b "$2" "https://github.com/$1.git" "$source"
+            cmake -S "$source" -B "$source/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT" -DCMAKE_INSTALL_PREFIX="$QT" \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DBUILD_TESTING=OFF "${@:3}" > "$source.log" 2>&1 || { tail -40 "$source.log"; return 1; }
+            cmake --build "$source/build" --target install > "$source.log" 2>&1 || { tail -40 "$source.log"; return 1; }
+            echo "installed $1 $2"
+          }
+          build KDE/extra-cmake-modules v6.24.1 -DBUILD_HTML_DOCS=OFF -DBUILD_MAN_DOCS=OFF -DBUILD_QTHELP_DOCS=OFF
+          build KDE/karchive v6.24.1 -DWITH_BZIP2=OFF -DWITH_LIBLZMA=OFF -DWITH_LIBZSTD=OFF -DWITH_OPENSSL=OFF
+          build frankosterfeld/qtkeychain 0.15.0 -DBUILD_WITH_QT6=ON -DBUILD_TRANSLATIONS=OFF
+          build KDAB/KDSingleApplication v1.2.1 -DKDSingleApplication_QT6=ON -DKDSingleApplication_EXAMPLES=OFF -DKDSingleApplication_TESTS=OFF
+          cd "$RUNNER_TEMP"
+          curl -sSfL https://github.com/OpenSC/libp11/releases/download/libp11-0.4.21/libp11-0.4.21.tar.gz | tar xz; cd libp11-0.4.21
+          export MACOSX_DEPLOYMENT_TARGET=13.0 PKG_CONFIG_PATH="$OPENSSL/lib/pkgconfig"
+          { ./configure --prefix="$QT" --with-enginesdir="$QT/engines" --with-modulesdir="$QT/ossl-modules" && make -j4 && make install; } > ../libp11.log 2>&1 || { tail -40 ../libp11.log; exit 1; }
+          echo "installed libp11"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/qt
+          key: plain-${{ matrix.os }}-1
+      - name: Install the shader tools, which the Qt Quick tests need
+        run: |
+          [ -d "$QT/lib/QtShaderTools.framework" ] || aqt install-qt mac desktop 6.11.2 clang_64 -m qtshadertools --noarchives -O "$RUNNER_TEMP/qt" 2>&1 | tail -3
+          ls -d "$QT/lib/QtShaderTools.framework"
+      - name: Let Qt find OpenSSL, which the tests with certificates need
+        run: |
+          sudo mkdir -p /usr/local/lib
+          for library in ssl crypto; do [ -e "/usr/local/lib/lib$library.3.dylib" ] || sudo ln -s "$OPENSSL/lib/lib$library.3.dylib" /usr/local/lib/; done
+          ls -l /usr/local/lib/lib{ssl,crypto}.3.dylib
+      - name: Configure the client
+        run: |
+          export CMAKE_TEST_LAUNCHER="/bin/sh;$PWD/.github/scripts/run-macos-test.sh" PKG_CONFIG_PATH="$QT/lib/pkgconfig:$OPENSSL/lib/pkgconfig"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O0 -DCMAKE_C_FLAGS_RELWITHDEBINFO=-O0 \
+            -DCMAKE_PREFIX_PATH="$QT;$OPENSSL" -DOPENSSL_ROOT_DIR="$OPENSSL" -DBUILD_OWNCLOUD_OSX_BUNDLE=ON -DBUILD_UPDATER=OFF \
+            -DBUILD_FILE_PROVIDER_MODULE=OFF -DBUILD_SHELL_INTEGRATION=OFF -DBUILD_COMMAND_LINE_CLIENT=OFF
+      - name: Build the parts that this change touches first
+        run: |
+          cd build; ninja -t targets all | grep -oE '^[^:]*(cocoainitializer_mac|dockicon_mac|trayaccountpopupviewutils|nchoverview|nctraypopup|testmacapplicationquit|testmactray[a-z]+)\.[a-z]+\.o' | sort -u | tee "$RUNNER_TEMP/objects"
+          xargs ninja -k 0 < "$RUNNER_TEMP/objects" > "$RUNNER_TEMP/parts.log" 2>&1 || { grep -nE -A12 'error:|FAILED|Segmentation' "$RUNNER_TEMP/parts.log" | head -120; exit 1; }
+          tail -3 "$RUNNER_TEMP/parts.log"
+      - name: Build the client and its tests
+        id: build
+        run: |
+          cmake --build build --parallel "$(sysctl -n hw.ncpu)" -- -k 0 > "$RUNNER_TEMP/build.log" 2>&1 || { grep -nE -A12 'error:|FAILED|Segmentation|ERROR' "$RUNNER_TEMP/build.log" | head -150; exit 1; }
+          tail -5 "$RUNNER_TEMP/build.log"
+      - name: Tests of this change with the fix
+        run: |
+          cd build
+          ctest --output-on-failure -V -R 'MacApplicationQuitTest|MacTray|^ApplicationQuitTest|^UtilityTest' 2>&1 | grep -vE 'QDEBUG' | tail -320
+      - name: Keep the client
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          app=$(find build -name 'Nextcloud*.app' -maxdepth 4 -type d | head -1)
+          echo "APP=$PWD/$app" >> "$GITHUB_ENV"; echo "$app"
+          codesign --verify --deep --strict --verbose=1 "$app" 2>&1 | tail -5 || true
+          codesign --force --deep --sign - "$app" 2>&1 | tail -5; codesign --verify --deep --strict --verbose=1 "$app" 2>&1 | tail -5
+          mkdir -p artifact; ditto -c -k --keepParent "$app" artifact/Nextcloud-quit-fix.zip; ls -la artifact
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: client-${{ matrix.os }}-${{ github.sha }}
+          path: artifact
+          retention-days: 14
+      - name: Quit the real client while dialogs are open
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: bash probe-client/verify.sh "$APP" out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: verify-${{ matrix.os }}-${{ github.sha }}
+          path: out
+          retention-days: 14
+      - name: All tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          cd build
+          status=0; ctest --output-on-failure --parallel 3 > "$RUNNER_TEMP/all-tests.log" 2>&1 || status=$?
+          mkdir -p ../tests; cp "$RUNNER_TEMP/all-tests.log" ../tests/
+          grep -E '^FAIL!|^QFATAL|^ +Loc:|^ +Actual|^ +Expected' "$RUNNER_TEMP/all-tests.log" | head -80; sed -n '/tests passed/,$p' "$RUNNER_TEMP/all-tests.log"
+          exit $status
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: tests-${{ matrix.os }}-${{ github.sha }}
+          path: tests
+          retention-days: 14
+      - name: Tests of this change without the macOS part of the fix
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          fix=$(git log --format=%H --grep='^fix(macOS): quit while a dialog is open' -1)
+          git checkout -q "$fix^" -- src/gui/cocoainitializer_mac.mm src/gui/macOS
+          git status --short | head
+          cd build
+          cmake --build . --target MacApplicationQuitTest MacTrayPopupViewUtilsTest 2>&1 | tail -5
+          ctest --output-on-failure -V -R 'MacApplicationQuitTest|MacTray' 2>&1 | grep -E 'FAIL|Totals|tests passed|\(Failed\)' || true
+      - name: Quit the client without the change while dialogs are open
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          git checkout -q 39c8fea7f -- src/gui
+          git status --short | head
+          cmake --build build --target nextcloud 2>&1 | tail -5
+          codesign --force --deep --sign - "$APP" 2>&1 | tail -5
+          bash probe-client/verify.sh "$APP" out-before
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: verify-before-${{ matrix.os }}-${{ github.sha }}
+          path: out-before
+          retention-days: 14
+      - name: Look at the windows without the Dock icon change
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: bash probe-client/popup/run.sh "$APP" windows-before windows
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: windows-before-${{ matrix.os }}-${{ github.sha }}
+          path: windows-before
+          retention-days: 14
+      - name: Build the Dock icon change
+        id: dock
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          git fetch -q --depth 2 origin probe/dock-icon; git log -1 --format='%H %s' FETCH_HEAD
+          git checkout -q FETCH_HEAD -- src test; git status --short | head -40
+          cmake --build build --parallel "$(sysctl -n hw.ncpu)" -- -k 0 > "$RUNNER_TEMP/build-dock.log" 2>&1 || { grep -nE -A12 'error:|FAILED|Segmentation|ERROR' "$RUNNER_TEMP/build-dock.log" | head -150; exit 1; }
+          grep -E -A6 'warning:.*' "$RUNNER_TEMP/build-dock.log" | grep -A6 dockicon | head -40; tail -3 "$RUNNER_TEMP/build-dock.log"
+          codesign --force --deep --sign - "$APP" 2>&1 | tail -5
+          cd build; ctest --output-on-failure -V -R 'MacDockIconTest' 2>&1 | grep -v QDEBUG | tail -60
+      - name: Look at the windows with the Dock icon change
+        if: ${{ !cancelled() && steps.dock.outcome != 'skipped' }}
+        run: bash probe-client/popup/run.sh "$APP" windows-after windows
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.dock.outcome != 'skipped' }}
+        with:
+          name: windows-after-${{ matrix.os }}-${{ github.sha }}
+          path: windows-after
+          retention-days: 14
+      - name: All tests with the Dock icon change
+        if: ${{ !cancelled() && steps.dock.outcome == 'success' }}
+        run: |
+          cd build; status=0; ctest --output-on-failure --parallel 3 > "$RUNNER_TEMP/all-tests-dock.log" 2>&1 || status=$?
+          grep -E '^FAIL!|^QFATAL|^ +Loc:|^ +Actual|^ +Expected' "$RUNNER_TEMP/all-tests-dock.log" | head -80; sed -n '/tests passed/,$p' "$RUNNER_TEMP/all-tests-dock.log"
+          exit $status
+      - name: Repeat the failed tests without the change
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          cd build
+          failed=$(sed -nE 's/^[[:space:]]*[0-9]+ - ([A-Za-z0-9_]+) \(.*/\1/p' "$RUNNER_TEMP/all-tests.log"); [ -n "$failed" ] || { echo 'no test had failed'; exit 0; }
+          git checkout -q 39c8fea7f -- ../src ../test; git -C .. status --short | head
+          cmake --build . --target $failed 2>&1 | tail -3
+          ctest --output-on-failure -R "^($(echo $failed | tr ' ' '|'))\$" 2>&1 | tee "$RUNNER_TEMP/failed-before.log" | grep -E '^FAIL!|^QFATAL|^ +Loc:|Test +#' | head -60

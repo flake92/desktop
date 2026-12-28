@@ -1,0 +1,113 @@
+#!/bin/bash
+# Usage: run.sh <Nextcloud.app> <output directory> [windows]     (for a test machine: it deletes the settings of the client)
+# With "windows" it only looks at the windows, the Dock icon and the menu bar.
+# The client normally runs in the background, so Finder is made the active application before the clicks.
+set -u
+[ -n "${GITHUB_ACTIONS:-}" ] || { echo 'only for a test machine'; exit 1; }
+app=$1; out=$2; part=${3:-all}; here=$(cd "$(dirname "$0")" && pwd); mkdir -p "$out"; out=$(cd "$out" && pwd)
+exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+clang -fobjc-arc -framework AppKit -framework ApplicationServices -o "$out/helper" "$here/helper.m" || exit 1
+clang -fobjc-arc -dynamiclib -framework AppKit -o "$out/spy.dylib" "$here/spy.m" || exit 1
+helper=$out/helper
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$out/key.pem" -out "$out/cert.pem" -days 30 -subj /CN=localhost 2>/dev/null
+python3 "$here/server.py" "$out/cert.pem" "$out/key.pem" 2> "$out/server.log" & server=$!
+settings="$HOME/Library/Preferences/Nextcloud"
+offline=9 certificate=8443
+
+start() { # <name> <change> <port of the account>
+  rm -rf "$settings"; mkdir -p "$settings"
+  printf '[Accounts]\nversion=13\n0\\version=13\n0\\url=https://localhost:%s\n0\\authType=webflow\n0\\webflow_user=alice\n0\\dav_user=alice\n0\\displayName=alice\n' "$3" > "$settings/nextcloud.cfg"
+  if [ "$2" = - ]; then open -na "$app" --args --logfile "$out/$1.log" --logdebug --logflush
+  else open -na "$app" --env DYLD_INSERT_LIBRARIES="$out/spy.dylib" --env SPY_LOG="$out/$1.spy.txt" --env SPY_FIX="$2" --args --logfile "$out/$1.log" --logdebug --logflush; fi
+  for _ in $(seq 40); do pid=$(pgrep -f "$app/Contents/MacOS/$exe" | head -1); [ -n "$pid" ] && break; sleep 0.5; done
+  for _ in $(seq 60); do "$helper" statusitem "$pid" > /dev/null 2>&1 && break; sleep 0.5; done
+  [ "$3" = "$certificate" ] && for _ in $(seq 40); do "$helper" windows "$pid" | grep -q 'layer=8 ' && break; sleep 0.5; done
+  sleep 1; echo; echo "=== $1 (change: $2), pid ${pid:-none}"
+}
+background() { open -a Finder "$HOME"; sleep 1.5; }
+state() { echo "    $1: $("$helper" app "$pid")"; }
+alive() { kill -0 "$pid" 2>/dev/null; }
+stop() { alive && kill -9 "$pid"; sleep 1; }
+gone() { for _ in $(seq "$1"); do alive || return 0; sleep 0.5; done; return 1; }
+open_popup() {
+  local place; place=$("$helper" statusitem "$pid" 2>/dev/null) || { echo "RESULT no menu bar item"; return 1; }
+  "$helper" click $place > /dev/null; sleep 1.5
+  popup=$("$helper" windows "$pid" | sed -nE 's/^window layer=101 x=(-?[0-9]+) y=(-?[0-9]+) width=([0-9]+) height=([0-9]+).*/\1 \2 \3 \4/p' | head -1)
+  [ -n "$popup" ] || { echo "RESULT the popup did not open"; return 1; }
+}
+account() { echo "$popup" | awk '{print $1 + 60, $2 + 28}'; }
+row() { echo "$popup" | awk -v up="$1" '{print $1 + 60, $2 + $4 - up}'; } # 21: Quit, 47: Settings
+
+quit() { # <name> <change> <port> <background|active>
+  start "$1" "$2" "$3"; [ "$4" = background ] && background
+  state "before the click on the icon"
+  if open_popup; then
+    state "popup open"; screencapture -x "$out/$1-popup.png"
+    for click in 1 2 3; do
+      "$helper" click $(row 21) > /dev/null
+      if gone 6; then echo "RESULT [$1] quit after click $click on \"Quit\""; break; fi
+      echo "RESULT [$1] still running 3 s after click $click on \"Quit\""
+    done
+  fi
+  stop; [ -f "$out/$1.spy.txt" ] && sed 's/^/    /' "$out/$1.spy.txt"
+}
+
+window_from_popup() { # <row or account> <number of windows afterwards>
+  open_popup || return
+  for click in 1 2 3; do
+    "$helper" click $([ "$1" = account ] && account || row "$1") > /dev/null; sleep 3
+    [ "$("$helper" windows "$pid" | grep -c 'layer=0 ')" -ge "$2" ] && return
+  done
+  echo "    the window did not open"
+}
+
+if [ "$part" = all ]; then
+quit background-first none $offline background
+quit background-plain - $offline background
+quit background-again none $offline background
+quit background-firstmouse firstmouse $offline background
+quit background-panel panel $offline background
+quit background-panelonly panelonly $offline background
+quit background-activate activate $offline background
+quit active none $offline active
+fi
+
+two_windows() { # <name> <change>
+  start "$1" "$2" $offline; background; state "no window"
+  window_from_popup 47 1; state "settings open"; "$helper" buttons "$pid" 2>/dev/null | sed 's/^/    /'; screencapture -x "$out/$1-settings.png"
+  window_from_popup account 2; state "settings and activities open"; "$helper" buttons "$pid" 2>/dev/null | sed 's/^/    /'; screencapture -x "$out/$1-both.png"
+  local place; place=$("$helper" button "$pid" Settings AXCloseButton 2>/dev/null); "$helper" click ${place:-0 0} > /dev/null; sleep 2
+  echo "RESULT [$1] one of two windows closed: $("$helper" app "$pid")"; "$helper" windows "$pid" | sed 's/^/    /'; screencapture -x "$out/$1-one-closed.png"
+  stop; [ -f "$out/$1.spy.txt" ] && sed 's/^/    /' "$out/$1.spy.txt" | grep -v ' gets ' | head -40
+}
+if [ "$part" = all ]; then for fix in none panel panelonly; do two_windows "windows-$fix" $fix; done; else two_windows windows -; fi
+
+toggle() { # <name> <change>
+  start "$1" "$2" $offline; background
+  local place seen=""; place=$("$helper" statusitem "$pid" 2>/dev/null)
+  for _ in 1 2 3 4; do
+    "$helper" click ${place:-0 0} > /dev/null; sleep 1.5
+    "$helper" windows "$pid" | grep -q 'layer=101 ' && seen="$seen open" || seen="$seen closed"
+  done
+  echo "RESULT [$1] popup after each of four clicks on the icon:$seen"
+  [ "${seen##* }" = open ] || { "$helper" click ${place:-0 0} > /dev/null; sleep 1.5; }
+  "$helper" click 300 700 > /dev/null; sleep 1.5 # another application or the desktop
+  "$helper" windows "$pid" | grep -q 'layer=101 ' && seen=open || seen=closed
+  echo "RESULT [$1] popup after a click next to it: $seen"; stop
+}
+[ "$part" = all ] && for fix in none panel panelonly; do toggle "toggle-$fix" $fix; done
+
+confdir=$out/question-settings; rm -rf "$settings"; mkdir -p "$confdir"
+printf '[General]\nclientVersion=2.11.0\n[Accounts]\n0\\url=https://cloud.example.com\n0\\displayName=alice\n' > "$confdir/owncloud.cfg"
+open -na "$app" --args --logfile "$out/question.log" --logdebug --logflush --confdir "$confdir"; sleep 8
+pid=$(pgrep -f "$app/Contents/MacOS/$exe" | head -1); echo; echo "=== question at start-up, pid ${pid:-none}"
+"$helper" windows "$pid" | sed 's/^/    /'; echo "RESULT [question] $("$helper" app "$pid")"; "$helper" buttons "$pid" 2>/dev/null | sed 's/^/    /'; screencapture -x "$out/question.png"; stop
+
+start certificate - $certificate; state "certificate dialog open"; "$helper" buttons "$pid" 2>/dev/null | sed 's/^/    /'; screencapture -x "$out/certificate.png"
+background; echo "RESULT [certificate] in the background: $("$helper" app "$pid")"; echo "    windows from front to back:"; "$helper" order 0 | sed 's/^/      /'; screencapture -x "$out/certificate-background.png"
+if place=$("$helper" dockitem "$(pgrep -x Dock)" Nextcloud 2>/dev/null); then
+  "$helper" click $place > /dev/null; sleep 2; echo "RESULT [certificate] after a click on the Dock icon: $("$helper" app "$pid")"; "$helper" order 0 | sed 's/^/      /'; screencapture -x "$out/certificate-dock-clicked.png"
+else echo "RESULT [certificate] no icon in the Dock"; fi
+stop
+[ "$part" = all ] && for fix in none panel panelonly; do quit "certificate-$fix" $fix $certificate background; done
+kill $server; rm -f "$out/key.pem" "$out/helper" "$out/spy.dylib"
