@@ -1,0 +1,166 @@
+# SPDX-FileCopyrightText: 2026 Nextcloud GmbH and Nextcloud contributors
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+# Temporary: one run that tests the pull requests 11936, 11938 and 11939 and the branch fix/close-buttons-that-do-nothing together on macOS 27.
+name: final-check
+on:
+  push:
+    branches: ['probe/final-check']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: final-check
+  cancel-in-progress: false
+jobs:
+  build:
+    name: Build and test on xcode-27
+    runs-on: xcode-27
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: System
+        run: |
+          sw_vers; uname -m; sysctl -n hw.ncpu; ls -d /Applications/Xcode*.app; cmake --version | head -1; brew list --versions openssl@3 ninja pkgconf || true
+          xcode=/Applications/Xcode_26.3.app; [ -d "$xcode" ] || xcode=/Applications/Xcode_27.1.app; sudo xcode-select -s "$xcode"; xcodebuild -version; xcrun --show-sdk-version
+          python3 -m venv "$RUNNER_TEMP/venv"; "$RUNNER_TEMP/venv/bin/pip" -q install aqtinstall ninja
+          { echo "$RUNNER_TEMP/venv/bin"; } >> "$GITHUB_PATH"
+          { echo "QT=$RUNNER_TEMP/qt/6.11.2/macos"; echo "OPENSSL=$(brew --prefix openssl@3)"; } >> "$GITHUB_ENV"
+          mkdir -p tests
+      - name: Install Qt
+        run: |
+          for attempt in 1 2 3; do
+            aqt install-qt mac desktop 6.11.2 clang_64 -m qtwebsockets qt5compat qthttpserver -O "$RUNNER_TEMP/qt" 2>&1 | tail -3 && [ -d "$QT" ] && break; sleep 20
+          done
+          ls "$QT"
+      - name: Build the other libraries
+        run: |
+          set -e
+          # Everything goes into the Qt folder, because macdeployqt looks for libraries there.
+          build() { # <repository> <tag> [option...]
+            local source="$RUNNER_TEMP/src/$1"
+            for attempt in 1 2 3; do git clone -q --depth 1 -b "$2" "https://github.com/$1.git" "$source" && break; rm -rf "$source"; sleep 20; done
+            cmake -S "$source" -B "$source/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT" -DCMAKE_INSTALL_PREFIX="$QT" \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DBUILD_TESTING=OFF "${@:3}" > "$source.log" 2>&1 || { tail -40 "$source.log"; return 1; }
+            cmake --build "$source/build" --target install > "$source.log" 2>&1 || { tail -40 "$source.log"; return 1; }
+            echo "installed $1 $2"
+          }
+          build KDE/extra-cmake-modules v6.24.1 -DBUILD_HTML_DOCS=OFF -DBUILD_MAN_DOCS=OFF -DBUILD_QTHELP_DOCS=OFF
+          build KDE/karchive v6.24.1 -DWITH_BZIP2=OFF -DWITH_LIBLZMA=OFF -DWITH_LIBZSTD=OFF -DWITH_OPENSSL=OFF
+          build frankosterfeld/qtkeychain 0.15.0 -DBUILD_WITH_QT6=ON -DBUILD_TRANSLATIONS=OFF
+          build KDAB/KDSingleApplication v1.2.1 -DKDSingleApplication_QT6=ON -DKDSingleApplication_EXAMPLES=OFF -DKDSingleApplication_TESTS=OFF
+          cd "$RUNNER_TEMP"
+          curl -sSfL --retry 3 https://github.com/OpenSC/libp11/releases/download/libp11-0.4.21/libp11-0.4.21.tar.gz | tar xz; cd libp11-0.4.21
+          export MACOSX_DEPLOYMENT_TARGET=13.0 PKG_CONFIG_PATH="$OPENSSL/lib/pkgconfig"
+          { ./configure --prefix="$QT" --with-enginesdir="$QT/engines" --with-modulesdir="$QT/ossl-modules" && make -j4 && make install; } > ../libp11.log 2>&1 || { tail -40 ../libp11.log; exit 1; }
+          echo "installed libp11"
+      - name: Install the shader tools, which the Qt Quick tests need
+        run: |
+          [ -d "$QT/lib/QtShaderTools.framework" ] || aqt install-qt mac desktop 6.11.2 clang_64 -m qtshadertools --noarchives -O "$RUNNER_TEMP/qt" 2>&1 | tail -3
+          ls -d "$QT/lib/QtShaderTools.framework"
+      - name: Let Qt find OpenSSL, which the tests with certificates need
+        run: |
+          sudo mkdir -p /usr/local/lib
+          for library in ssl crypto; do [ -e "/usr/local/lib/lib$library.3.dylib" ] || sudo ln -s "$OPENSSL/lib/lib$library.3.dylib" /usr/local/lib/; done
+          ls -l /usr/local/lib/lib{ssl,crypto}.3.dylib
+      - name: Fetch an earlier build for its icon
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 52366582112 -R "$GITHUB_REPOSITORY" -n client-macos-15-intel-ff71142a19db98737e0e278471cc12dad0309389 -D "$RUNNER_TEMP/icon"
+          ditto -x -k "$RUNNER_TEMP/icon/Nextcloud-quit-fix.zip" "$RUNNER_TEMP/icon"
+          { echo "ICON_FALLBACK=$RUNNER_TEMP/icon"; echo "REAL_ACTOOL=$(xcrun --find actool)"; } >> "$GITHUB_ENV"
+      - name: Configure the client
+        run: |
+          export CMAKE_TEST_LAUNCHER="/bin/sh;$PWD/.github/scripts/run-macos-test.sh" PKG_CONFIG_PATH="$QT/lib/pkgconfig:$OPENSSL/lib/pkgconfig"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O0 -DCMAKE_C_FLAGS_RELWITHDEBINFO=-O0 \
+            -DCMAKE_PREFIX_PATH="$QT;$OPENSSL" -DOPENSSL_ROOT_DIR="$OPENSSL" -DBUILD_OWNCLOUD_OSX_BUNDLE=ON -DACTOOL_EXECUTABLE="$PWD/probe-client/actool.sh" -DBUILD_UPDATER=OFF \
+            -DBUILD_FILE_PROVIDER_MODULE=OFF -DBUILD_SHELL_INTEGRATION=OFF -DBUILD_COMMAND_LINE_CLIENT=OFF
+      - name: Build the client and its tests
+        id: build
+        run: |
+          cmake --build build --parallel "$(sysctl -n hw.ncpu)" -- -k 0 > "$RUNNER_TEMP/build.log" 2>&1 || { grep -nE -A12 'error:|FAILED|Segmentation|ERROR' "$RUNNER_TEMP/build.log" | head -150; exit 1; }
+          tail -5 "$RUNNER_TEMP/build.log"
+          grep -E 'warning:' "$RUNNER_TEMP/build.log" | grep -E 'dockicon|trayaccountpopup|nctraypopup|application\.cpp|main\.cpp|testmac|sslerror|proxyauth' | sort -u | head -20 || true
+      - name: Keep the client
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          app=$(find build -name 'Nextcloud*.app' -maxdepth 4 -type d | head -1)
+          echo "APP=$PWD/$app" >> "$GITHUB_ENV"; echo "$app"
+          codesign --force --deep --sign - "$app" 2>&1 | tail -5; codesign --verify --deep --strict --verbose=1 "$app" 2>&1 | tail -5
+          mkdir -p artifact; ditto -c -k --keepParent "$app" artifact/Nextcloud-final.zip; ls -la artifact
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: client-${{ github.sha }}
+          path: artifact
+          retention-days: 14
+      - name: Load the icons of the dialogs
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: bash probe-client/icons.sh "$APP"
+      - name: Tests of the changes
+        id: changes
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          cd build; status=0
+          ctest -V -R '^MacApplicationQuitTest|^MacTray|^MacDockIconTest$|^ApplicationQuitTest|^UtilityTest|^MassDeletionQuestionTest' > ../tests/changes.log 2>&1 || status=$?
+          grep -avE 'QDEBUG|^[0-9]+: (Test command|Working|Environment|Test timeout)' ../tests/changes.log | tail -300; exit $status
+      - name: Look closer at a failed test
+        if: ${{ !cancelled() && steps.changes.outcome == 'failure' }}
+        run: |
+          cd build
+          short() { grep -aE 'PASS|FAIL|XFAIL|SKIP|QWARN|QFATAL|Loc:|Actual|Expected|Totals|rror|tests passed' "$1" || true; }
+          for test in $(sed -E 's/^[0-9]+://' Testing/Temporary/LastTestsFailed.log); do for round in 1 2; do
+            echo "== $test alone, round $round"; ctest -V --timeout 90 -R "^$test\$" > "../tests/alone-$test-$round.log" 2>&1 || true; short "../tests/alone-$test-$round.log"
+          done; done
+          echo "== the same tests with some time for macOS to react"
+          sed -i '' -E '1,/testNativeMessageBoxShowsDockIcon/s/QVERIFY\(hasDockIcon\(\)\)/QTRY_VERIFY(hasDockIcon())/' ../test/macOS/testmacdockicon.cpp
+          sed -i '' -E 's/QVERIFY\(popup\(\)\.keyWindow\)/QTRY_VERIFY(popup().keyWindow)/; s/QVERIFY\(!window\.visible\)/QTRY_VERIFY(!window.visible)/' ../test/macOS/testmactraypopup.cpp
+          git -C .. diff --stat -- test
+          cmake --build . --target MacDockIconTest MacTrayPopupTest 2>&1 | tail -3
+          ctest -V --timeout 90 -R '^MacDockIconTest$|^MacTrayPopupTest$' > ../tests/with-time.log 2>&1 || true; short ../tests/with-time.log
+          git -C .. checkout -- test; cmake --build . --target MacDockIconTest MacTrayPopupTest 2>&1 | tail -1
+      - name: Tests of the Dock icon and the popup without their changes
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          short() { grep -aE 'PASS|FAIL|QFATAL|Loc:|Totals' "$1" || true; }
+          # Everything stays, but the client does nothing when a window opens or closes.
+          sed -i '' 's/^    app->installEventFilter(new DockIconFilter{app});/    new DockIconFilter{app};/' src/gui/macOS/dockicon_mac.mm; git diff --stat -- src
+          git fetch -q --depth 1 origin 39c8fea7f03093c0948286fec0ce0b7db07fafb9; git checkout -q FETCH_HEAD -- src/gui/macOS/trayaccountpopup; git status --short -- src | head -20
+          cmake --build build --target MacDockIconTest MacTrayPopupTest > "$RUNNER_TEMP/without.log" 2>&1 || grep -nE -A12 'error:|FAILED' "$RUNNER_TEMP/without.log" | head -60
+          for round in 1 2; do (cd build; ctest -V --timeout 90 -R '^MacDockIconTest$|^MacTrayPopupTest$') > "tests/without-changes-$round.log" 2>&1 || true; echo "== round $round"; short "tests/without-changes-$round.log"; done
+          git checkout -q HEAD -- src; git status --short -- src test | head -5
+          cmake --build build --target MacDockIconTest MacTrayPopupTest 2>&1 | tail -1
+      - name: Look at the windows
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 12
+        run: |
+          mkdir -p pictures; bash probe-client/popup/run.sh "$APP" pictures windows 2>&1 | tee pictures/results.txt
+      - name: Quit the client while dialogs are open
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 12
+        run: |
+          mkdir -p out; bash probe-client/verify.sh "$APP" out 2>&1 | tee out/output.txt
+      - name: All tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 20
+        run: |
+          cd build
+          status=0; ctest --output-on-failure --parallel 4 > ../tests/all-tests.log 2>&1 || status=$?
+          grep -aE '^FAIL!|^QFATAL|^ +Loc:|^ +Actual|^ +Expected' ../tests/all-tests.log | head -80; sed -n '/tests passed/,$p' ../tests/all-tests.log
+          if [ $status != 0 ]; then echo "== the failed tests once more, one after the other"; ctest --rerun-failed --output-on-failure > ../tests/failed-again.log 2>&1 || true; sed -n '/tests passed/,$p' ../tests/failed-again.log; fi
+          exit $status
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: results-${{ github.sha }}
+          path: |
+            tests
+            pictures
+            out
+          retention-days: 14
